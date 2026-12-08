@@ -6,7 +6,8 @@ import type { Deployment, Step, Suite } from './steps'
 
 // A GitHub PR URL in a prompt adds a line above the prompt that polls gh for the merge state and
 // the required checks; a prompt that is only the URL toggles it without a model turn. A PR URL in
-// Claude's answer, or printed by `gh pr create`, is added too. When checks or the merge state change, it toasts,
+// Claude's answer, printed by `gh pr create`, or named in a `gh pr view|diff|checks|review|merge` call
+// is added too. When checks or the merge state change, it toasts,
 // flashes, plays a sound and, inside cmux, flashes the session's pane and posts a notification; it
 // also adds a note Claude reads on its next turn. Claude can ask for the status itself through the
 // pr_status tool. The list survives a hot reload ($.state) and a resume of the session ($.store; or
@@ -311,6 +312,32 @@ const clearDone = () => {
   return done.length
 }
 
+// each `gh pr <verb> [<number> | <url> | <branch>] [-R <repo>]` in a shell command, quotes kept whole
+const GH_PR = /(?:^|[;&|(\n])\s*(?:\w+=\S+\s+)*gh(?:\.exe)?\s+pr\s+(view|diff|checks|review|merge)\b/g
+const VALUE_FLAGS = new Set(['--json', '-q', '--jq', '-t', '--template', '-R', '--repo', '-i', '--interval', '-b', '--body', '-F', '--body-file', '--subject', '-A', '--author-email', '--match-head-commit', '--color'])
+const unquote = (w: string) => w.replace(/^(["'])(.*)\1$/s, '$2')
+export function ghPrReads(command: string): { sel?: string; repo?: string }[] {
+  return [...command.matchAll(GH_PR)].map(m => {
+    // a word, quoted parts and all, or one shell separator
+    const words = command.slice((m.index ?? 0) + m[0].length).match(/\d+[<>]|(?:"[^"]*"|'[^']*'|[^\s"';&|()<>])+|[;&|()<>\n]/g) ?? []
+    const out: { sel?: string; repo?: string } = {}
+    for (let i = 0; i < words.length; i++) {
+      const w = unquote(words[i])
+      if (/^(?:\d+[<>]|[;&|()<>\n])$/.test(words[i])) break
+      const [flag, inline] = w.split(/=(.*)/s)
+      const value = () => inline ?? unquote(words[++i] ?? '')
+      if (flag === '-R' || flag === '--repo') out.repo = value()
+      else if (VALUE_FLAGS.has(flag)) value()
+      else if (!w.startsWith('-')) out.sel ??= w
+    }
+    return out
+  })
+}
+// set in session.start, where gh runs
+let lookUp: ((sel: string | undefined, repo: string | undefined) => Promise<string | undefined>) | undefined
+// lookups still running, which pr_status waits for so a PR just read counts as watched
+const lookingUp = new Set<Promise<unknown>>()
+
 const urlsIn = (text: string) => {
   const seen = new Set<string>()
   return [...text.matchAll(new RegExp(PR_URL.source, 'g'))].filter(m => !seen.has(m[0]) && seen.add(m[0]))
@@ -435,6 +462,19 @@ export const register: Register = (on, options) => {
         gh(['api', `${at}/rules/branches/${base}`]).catch(() => undefined),
       ])
       return fromRest(pull, runs.check_runs ?? [], status.statuses ?? [], reviews ?? [], requiredOf(branch, rules))
+    }
+
+    // `gh pr view <selector> --json url`, once per selector and repo; none where gh fails or finds no PR
+    const looked = new Map<string, Promise<string | undefined>>()
+    lookUp = (sel, repo) => {
+      const key = `${repo ?? ''} ${sel ?? ''}`
+      const known = looked.get(key)
+      if (known) return known
+      const p = gh(['pr', 'view', ...(sel ? [sel] : []), ...(repo ? ['-R', repo] : []), '--json', 'url'])
+        .then(out => typeof out?.url === 'string' ? out.url as string : undefined, () => undefined)
+      // a failed lookup may succeed later; no selector means the current branch, which may change
+      if (sel) { looked.set(key, p); p.then(url => { if (!url) looked.delete(key) }) }
+      return p
     }
 
     // one poll per PR at a time: a second call while one runs gets that one
@@ -745,6 +785,7 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: TOOL }, async ($, e) => {
     // id '' asks for every watched PR
+    await Promise.all(lookingUp)
     const want = (e.pr ?? '').trim(), m = PR_URL.exec(want)
     const id = m ? `${m[1]}/${m[2]}#${m[3]}` : want
     const asked = id ? [prs.get(id)].filter((p): p is Pr => !!p) : [...prs.values()]
@@ -757,13 +798,29 @@ export const register: Register = (on, options) => {
     return { result: pr ? statusText(pr, cfg.allChecks) : `${id} is not watched. Watched: ${list.map(p => p.id).join(', ') || 'none'}.` }
   })
 
-  // a PR Claude opens in this session is watched too: `gh pr create` prints its URL on stdout
-  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+  // a script's shell calls arrive here too, under the shell tool's name
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const r = await next(e)
     const command = (e as { command?: unknown }).command
-    if ('deny' in r || r.isError || typeof command !== 'string' || !/\bgh\s+pr\s+create\b/.test(command)) return r
-    const m = PR_URL.exec((r.result as { stdout?: string } | undefined)?.stdout ?? '')
-    if (m && cfg.autoWatch !== 'off') watch?.(m, true)
+    if ('deny' in r || typeof command !== 'string') return r
+    if (!r.isError && /\bgh(?:\.exe)?\s+pr\s+create\b/.test(command)) {
+      const m = PR_URL.exec((r.result as { stdout?: string } | undefined)?.stdout ?? '')
+      if (m && cfg.autoWatch !== 'off') watch?.(m, true)
+    }
+    // isError counts too: `gh pr checks` exits non-zero while a check fails or is pending
+    if (e.agentId || cfg.autoWatch !== 'answers and gh pr create') return r
+    // after a cd, a number or branch without -R may name another repo's PR than the one gh would look up
+    const moved = /(^|[\s;&|(])(cd|pushd|Set-Location|sl)\s/i.test(command)
+    for (const { sel, repo } of ghPrReads(command)) {
+      const direct = sel ? PR_URL.exec(sel) : null
+      if (direct) { watch?.(direct, true); continue }
+      if (moved && !repo) continue
+      const p: Promise<void> = (lookUp?.(sel, repo) ?? Promise.resolve(undefined)).then(url => {
+        const m = url ? PR_URL.exec(url) : null
+        if (m) watch?.(m, true)
+      }).finally(() => { lookingUp.delete(p) })
+      lookingUp.add(p)
+    }
     return r
   })
 
