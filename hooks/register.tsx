@@ -313,17 +313,17 @@ const clearDone = () => {
 }
 
 // each `gh pr <verb> [<number> | <url> | <branch>] [-R <repo>]` in a shell command, quotes kept whole
-const GH_PR = /\bgh(?:\.exe)?\s+pr\s+(view|diff|checks|review|merge)\b/g
+const GH_PR = /(?:^|[;&|(\n])\s*(?:\w+=\S+\s+)*gh(?:\.exe)?\s+pr\s+(view|diff|checks|review|merge)\b/g
 const VALUE_FLAGS = new Set(['--json', '-q', '--jq', '-t', '--template', '-R', '--repo', '-i', '--interval', '-b', '--body', '-F', '--body-file', '--subject', '-A', '--author-email', '--match-head-commit', '--color'])
 const unquote = (w: string) => w.replace(/^(["'])(.*)\1$/s, '$2')
 export function ghPrReads(command: string): { sel?: string; repo?: string }[] {
   return [...command.matchAll(GH_PR)].map(m => {
     // a word, quoted parts and all, or one shell separator
-    const words = command.slice((m.index ?? 0) + m[0].length).match(/(?:"[^"]*"|'[^']*'|[^\s"';&|()<>])+|[;&|()<>\n]/g) ?? []
+    const words = command.slice((m.index ?? 0) + m[0].length).match(/\d+[<>]|(?:"[^"]*"|'[^']*'|[^\s"';&|()<>])+|[;&|()<>\n]/g) ?? []
     const out: { sel?: string; repo?: string } = {}
     for (let i = 0; i < words.length; i++) {
       const w = unquote(words[i])
-      if (/^[;&|()<>\n]$/.test(words[i])) break
+      if (/^(?:\d+[<>]|[;&|()<>\n])$/.test(words[i])) break
       const [flag, inline] = w.split(/=(.*)/s)
       const value = () => inline ?? unquote(words[++i] ?? '')
       if (flag === '-R' || flag === '--repo') out.repo = value()

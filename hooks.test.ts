@@ -336,6 +336,27 @@ test('a redirect is not read as the PR', async ($, on) => {
   expect(lookups(w)).toEqual([['gh', 'pr', 'view', '--json', 'url']])
 })
 
+test('a stderr redirect is not read as the PR', async ($, on) => {
+  const { w } = world(on)
+  answerUrl(w)
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'gh pr checks 2>&1' })
+  await $.tool.call({ tool: 'Bash', command: 'gh pr view 2>/dev/null' })
+  expect(await status($)).toContain('org/repo#90')
+  expect(lookups(w)).toEqual([['gh', 'pr', 'view', '--json', 'url'], ['gh', 'pr', 'view', '--json', 'url']])
+})
+
+test('a gh pr command quoted in another command is not looked up', async ($, on) => {
+  const { w } = world(on)
+  answerUrl(w)
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'git commit -m "gh pr view 90"' })
+  await $.tool.call({ tool: 'Bash', command: 'echo gh pr view 91; rg "gh pr checks 92" .' })
+  await $.tool.call({ tool: 'Bash', command: 'GH_PAGER=cat gh pr view 93' })
+  expect(await status($)).toContain('org/repo#90')
+  expect(lookups(w)).toEqual([['gh', 'pr', 'view', '93', '--json', 'url']])
+})
+
 test('a command that changes directory looks up only a PR named with its repo', async ($, on) => {
   const { w } = world(on)
   answerUrl(w, 'https://github.com/other/lib/pull/5')
