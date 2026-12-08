@@ -327,6 +327,25 @@ test('Auto-watch "gh pr create only": a PR read with gh pr view is not watched',
   expect(lookups(w)).toEqual([])
 })
 
+test('a redirect is not read as the PR', async ($, on) => {
+  const { w } = world(on)
+  answerUrl(w)
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'gh pr checks > checks.txt' })
+  expect(await status($)).toContain('org/repo#90')
+  expect(lookups(w)).toEqual([['gh', 'pr', 'view', '--json', 'url']])
+})
+
+test('a command that changes directory looks up only a PR named with its repo', async ($, on) => {
+  const { w } = world(on)
+  answerUrl(w, 'https://github.com/other/lib/pull/5')
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'cd ../lib && gh pr view 5' })
+  await $.tool.call({ tool: 'PowerShell', command: 'Set-Location ..\\lib; gh pr diff 5 -R other/lib' })
+  expect(await status($)).toContain('other/lib#5')
+  expect(lookups(w)).toEqual([['gh', 'pr', 'view', '5', '-R', 'other/lib', '--json', 'url']])
+})
+
 test('a lookup gh refuses watches nothing', async ($, on) => {
   const { w } = world(on)
   w.refuse = argv => argv[1] === 'pr' ? 'no pull requests found' : ''

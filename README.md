@@ -171,7 +171,7 @@ With **Show steps** on, a line reads `repo#7 · blocked · review required · st
 - A headless `claude -p` run never draws; `/prs` still answers there, so `claude -p "/prs <PR URL>"` prints a PR's status.
 - The line, the hover buttons and the details panel are the terminal's and the desktop app's. On the web and the mobile app it is `/prs`, transcript lines and the status line (see [On the web and on your phone](#on-the-web-and-on-your-phone)).
 - Over REST (sessions that refuse GraphQL), a check counts as required when the base branch's protection or rulesets name it; a branch whose protection the token cannot read leaves every check optional. The review decision is read from each reviewer's latest review, so `approved` shows even on a repo with no review rules.
-- A PR created in the browser or from another terminal must be pasted. Claude only auto-watches PRs whose URL appears in its answer or in `gh pr create` output, or that it reads with `gh pr`.
+- A PR created in the browser or from another terminal must be pasted. Claude only auto-watches PRs whose URL appears in its answer or in `gh pr create` output, or that it reads with `gh pr`. A `gh pr` call by number or branch in a command that also changes directory (`cd`, `pushd`, `Set-Location`) is watched only with `-R owner/repo`, since the plugin looks the PR up from the session's own directory.
 - Merged PRs are not polled on the timer; closed ones are, so a reopen shows. Their lines stay until you stop them or run `/pr-clear`, unless **Stop watching merged or closed PRs** is on.
 - Only `github.com` URLs are recognised; GitHub Enterprise hosts are not.
 - GitHub's rate limit is not handled specially; a refused poll shows `refresh failed` and the next one retries.

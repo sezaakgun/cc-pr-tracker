@@ -6,7 +6,8 @@ import type { Deployment, Step, Suite } from './steps'
 
 // A GitHub PR URL in a prompt adds a line above the prompt that polls gh for the merge state and
 // the required checks; a prompt that is only the URL toggles it without a model turn. A PR URL in
-// Claude's answer, printed by `gh pr create`, or named in a `gh pr view|diff|checks|review|merge` call is added too. When checks or the merge state change, it toasts,
+// Claude's answer, printed by `gh pr create`, or named in a `gh pr view|diff|checks|review|merge` call
+// is added too. When checks or the merge state change, it toasts,
 // flashes, plays a sound and, inside cmux, flashes the session's pane and posts a notification; it
 // also adds a note Claude reads on its next turn. Claude can ask for the status itself through the
 // pr_status tool. The list survives a hot reload ($.state) and a resume of the session ($.store; or
@@ -318,11 +319,11 @@ const unquote = (w: string) => w.replace(/^(["'])(.*)\1$/s, '$2')
 export function ghPrReads(command: string): { sel?: string; repo?: string }[] {
   return [...command.matchAll(GH_PR)].map(m => {
     // a word, quoted parts and all, or one shell separator
-    const words = command.slice((m.index ?? 0) + m[0].length).match(/(?:"[^"]*"|'[^']*'|[^\s"';&|()])+|[;&|()\n]/g) ?? []
+    const words = command.slice((m.index ?? 0) + m[0].length).match(/(?:"[^"]*"|'[^']*'|[^\s"';&|()<>])+|[;&|()<>\n]/g) ?? []
     const out: { sel?: string; repo?: string } = {}
     for (let i = 0; i < words.length; i++) {
       const w = unquote(words[i])
-      if (/^[;&|()\n]$/.test(words[i])) break
+      if (/^[;&|()<>\n]$/.test(words[i])) break
       const [flag, inline] = w.split(/=(.*)/s)
       const value = () => inline ?? unquote(words[++i] ?? '')
       if (flag === '-R' || flag === '--repo') out.repo = value()
@@ -332,7 +333,7 @@ export function ghPrReads(command: string): { sel?: string; repo?: string }[] {
     return out
   })
 }
-// resolves a `gh pr` selector to the PR's URL; set in session.start
+// set in session.start, where gh runs
 let lookUp: ((sel: string | undefined, repo: string | undefined) => Promise<string | undefined>) | undefined
 // lookups still running, which pr_status waits for so a PR just read counts as watched
 const lookingUp = new Set<Promise<unknown>>()
@@ -797,9 +798,7 @@ export const register: Register = (on, options) => {
     return { result: pr ? statusText(pr, cfg.allChecks) : `${id} is not watched. Watched: ${list.map(p => p.id).join(', ') || 'none'}.` }
   })
 
-  // a PR Claude opens in this session is watched too (`gh pr create` prints its URL on stdout), and
-  // so is one it reads or acts on with gh, looked up in the background. Scripts' shell calls arrive
-  // here under the shell tool's name
+  // a script's shell calls arrive here too, under the shell tool's name
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const r = await next(e)
     const command = (e as { command?: unknown }).command
@@ -810,9 +809,12 @@ export const register: Register = (on, options) => {
     }
     // isError counts too: `gh pr checks` exits non-zero while a check fails or is pending
     if (e.agentId || cfg.autoWatch !== 'answers and gh pr create') return r
+    // after a cd, a number or branch without -R may name another repo's PR than the one gh would look up
+    const moved = /(^|[\s;&|(])(cd|pushd|Set-Location|sl)\s/i.test(command)
     for (const { sel, repo } of ghPrReads(command)) {
       const direct = sel ? PR_URL.exec(sel) : null
       if (direct) { watch?.(direct, true); continue }
+      if (moved && !repo) continue
       const p: Promise<void> = (lookUp?.(sel, repo) ?? Promise.resolve(undefined)).then(url => {
         const m = url ? PR_URL.exec(url) : null
         if (m) watch?.(m, true)
