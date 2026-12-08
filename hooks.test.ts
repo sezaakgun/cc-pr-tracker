@@ -38,7 +38,7 @@ function world(on: any, store: Record<string, unknown> = {}, { old = false } = {
   on('fs.exists', ok(false))
   on('config.list', ok([]))
   on('config.describe', async (_$: unknown, e: any) => ({ label: e.label, description: e.description, isHidden: e.isHidden }))
-  on('tool.call', { tool: 'Bash' }, async () => ({ result: { stdout: w.bashStdout, stderr: '', interrupted: false } }))
+  for (const tool of ['Bash', 'PowerShell']) on('tool.call', { tool }, async () => ({ result: { stdout: w.bashStdout, stderr: '', interrupted: false } }))
   if (!old) {
     on('session.root', ok('/repo'))
     on('session.id', async () => ({ value: w.sessionId }))
@@ -267,6 +267,71 @@ test('Auto-watch off: not even the created PR is watched', { options: { autoWatc
   await start($)
   w.bashStdout = 'https://github.com/org/repo/pull/9\n'
   await ghPrCreate($)
+  expect(await status($)).toContain('No PRs are watched')
+})
+
+test('gh pr create through PowerShell is watched too', async ($, on) => {
+  const { w } = world(on)
+  await start($)
+  w.bashStdout = 'https://github.com/org/repo/pull/9\r\n'
+  await $.tool.call({ tool: 'PowerShell', command: 'gh pr create --fill' })
+  expect(await status($)).toContain('org/repo#9')
+})
+
+// `gh pr view <n> --json url` answers with the URL; every other gh call is the poll
+const lookups = (w: any) => w.runs.filter((a: string[]) => a[0] === 'gh' && a[1] === 'pr')
+const answerUrl = (w: any, url = 'https://github.com/org/repo/pull/90') => { w.respond = (argv: string[]) => argv[1] === 'pr' ? JSON.stringify({ url }) : gql() }
+
+test('a PR the session reads by number with gh pr view is watched', async ($, on) => {
+  const { w } = world(on)
+  answerUrl(w)
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'gh pr view 90 --json title,body' })
+  expect(await status($)).toContain('org/repo#90')
+  expect(lookups(w)).toEqual([['gh', 'pr', 'view', '90', '--json', 'url']])
+})
+
+test('gh pr diff and checks through PowerShell watch the PR, looked up once', async ($, on) => {
+  const { w } = world(on)
+  answerUrl(w)
+  await start($)
+  await $.tool.call({ tool: 'PowerShell', command: 'gh pr diff 90; gh pr checks 90' })
+  await $.tool.call({ tool: 'PowerShell', command: 'gh pr checks 90 --watch' })
+  expect(await status($)).toContain('org/repo#90')
+  expect(lookups(w).length).toBe(1)
+})
+
+test('gh pr review with --repo and a quoted body looks up that repo\'s PR', async ($, on) => {
+  const { w } = world(on)
+  answerUrl(w, 'https://github.com/other/lib/pull/5')
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'cd /x && gh pr review --comment -b "looks good | ship it" 5 -R other/lib' })
+  expect(await status($)).toContain('other/lib#5')
+  expect(lookups(w)).toEqual([['gh', 'pr', 'view', '5', '-R', 'other/lib', '--json', 'url']])
+})
+
+test('gh pr checks with a PR URL watches it without a lookup', async ($, on) => {
+  const { w } = world(on)
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'gh pr checks https://github.com/org/repo/pull/8' })
+  expect(await status($)).toContain('org/repo#8')
+  expect(lookups(w)).toEqual([])
+})
+
+test('Auto-watch "gh pr create only": a PR read with gh pr view is not watched', { options: { autoWatch: 'gh pr create only' } }, async ($, on) => {
+  const { w } = world(on)
+  answerUrl(w)
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'gh pr view 90' })
+  expect(await status($)).toContain('No PRs are watched')
+  expect(lookups(w)).toEqual([])
+})
+
+test('a lookup gh refuses watches nothing', async ($, on) => {
+  const { w } = world(on)
+  w.refuse = argv => argv[1] === 'pr' ? 'no pull requests found' : ''
+  await start($)
+  await $.tool.call({ tool: 'Bash', command: 'gh pr view nope' })
   expect(await status($)).toContain('No PRs are watched')
 })
 

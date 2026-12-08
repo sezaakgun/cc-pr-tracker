@@ -55,7 +55,7 @@
     "autoWatch": {
       "type": "string",
       "title": "Auto-watch PRs",
-      "description": "Which PRs are watched without pasting them: any open PR linked in Claude's answer and the one `gh pr create` prints, only the latter, or none.",
+      "description": "Which PRs are watched without pasting them: any open PR linked in Claude's answer or read with `gh pr view|diff|checks|review|merge`, and the one `gh pr create` prints, only the latter, or none.",
       "options": [
         "answers and gh pr create",
         "gh pr create only",

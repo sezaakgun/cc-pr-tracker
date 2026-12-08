@@ -55,7 +55,7 @@ The repo's own `.claude/settings.json` still sets `CLAUDE_CODE_ENABLE_FUNCTION_H
 On Claude Code 2.1.289 or later the list comes back when you resume a session, Claude is told about changes, and the copy buttons work. Older builds watch and alert as before, in memory only.
 
 - **Watch a PR**: paste its URL as the whole prompt, several at once if you like. Or mention URLs in a normal prompt: the prompt runs as usual and the PRs are watched too.
-- **Watch a PR Claude creates or talks about**: nothing to do. Any open PR whose URL appears in Claude's answer is watched, and so is the URL `gh pr create` prints when it runs through the Bash tool. Subagent answers are not scanned.
+- **Watch a PR Claude creates or talks about**: nothing to do. Any open PR whose URL appears in Claude's answer is watched, and so is the URL `gh pr create` prints. So is an open PR Claude names in `gh pr view`, `diff`, `checks`, `review` or `merge`, by number, URL or branch: the plugin asks `gh pr view <pr> --json url` which PR that is. This covers commands run through the Bash tool, the PowerShell tool and scripts. Subagent answers and commands are not scanned.
 - **Use the line's buttons**: hover a line and five buttons appear at its end: `open`, `copy`, `mute` (or `unmute`), `details` and `×`. They need a terminal that reports the mouse.
 
   ![Hovering a PR's line shows its open, copy, mute, details and × buttons](docs/hover.png)
@@ -130,7 +130,7 @@ Open `/config`; the rows are under cc-pr-tracker. Each also takes `/config cc-pr
 | Tell Claude about changes | `notifyClaude` | on | The note Claude reads after an alert. |
 | Alert sound | `sound` | on | The macOS sounds; the toast, strip and cmux notification stay. |
 | Poll every (seconds) | `pollSeconds` | 60 | 30 to 3600; a value outside is held to the nearer end. One GraphQL call per PR per poll. |
-| Auto-watch PRs | `autoWatch` | answers and gh pr create | `answers and gh pr create`, `gh pr create only`, or `off`. Pasted URLs are always watched. |
+| Auto-watch PRs | `autoWatch` | answers and gh pr create | `answers and gh pr create` (also PRs read with `gh pr view` and the like), `gh pr create only`, or `off`. Pasted URLs are always watched. |
 | Remember watched PRs | `remember` | this session | `this session`: resuming it brings the list back, a new session starts empty. `this project`: every new session in the directory watches the list. |
 | Stop watching merged or closed PRs | `stopWhenDone` | off | A PR's line goes away once it merges or closes, with a toast saying so. Turning it on drops the lines already done. A PR you paste that is already merged stays until you stop it or turn this on. |
 | Stop watching after (minutes) | `stopAfterMinutes` | 0 | With **Stop watching merged or closed PRs** on, how long a done PR keeps its struck-through line first; the poll that sees it done still alerts. 0 drops it on that poll. 0 to 1440. |
@@ -171,7 +171,7 @@ With **Show steps** on, a line reads `repo#7 · blocked · review required · st
 - A headless `claude -p` run never draws; `/prs` still answers there, so `claude -p "/prs <PR URL>"` prints a PR's status.
 - The line, the hover buttons and the details panel are the terminal's and the desktop app's. On the web and the mobile app it is `/prs`, transcript lines and the status line (see [On the web and on your phone](#on-the-web-and-on-your-phone)).
 - Over REST (sessions that refuse GraphQL), a check counts as required when the base branch's protection or rulesets name it; a branch whose protection the token cannot read leaves every check optional. The review decision is read from each reviewer's latest review, so `approved` shows even on a repo with no review rules.
-- A PR created in the browser or from another terminal must be pasted. Claude only auto-watches PRs whose URL appears in its answer or in `gh pr create` output.
+- A PR created in the browser or from another terminal must be pasted. Claude only auto-watches PRs whose URL appears in its answer or in `gh pr create` output, or that it reads with `gh pr`.
 - Merged PRs are not polled on the timer; closed ones are, so a reopen shows. Their lines stay until you stop them or run `/pr-clear`, unless **Stop watching merged or closed PRs** is on.
 - Only `github.com` URLs are recognised; GitHub Enterprise hosts are not.
 - GitHub's rate limit is not handled specially; a refused poll shows `refresh failed` and the next one retries.
@@ -181,7 +181,7 @@ With **Show steps** on, a line reads `repo#7 · blocked · review required · st
 The plugin is one hooks module, `hooks/register.tsx`. It hooks these events:
 
 - `prompt.submit` reads PR URLs from your prompt and starts or stops watching.
-- `turn.complete` reads PR URLs from Claude's final answer, and `tool.call` on Bash reads the URL `gh pr create` prints.
+- `turn.complete` reads PR URLs from Claude's final answer, and `tool.call` on Bash and PowerShell reads the URL `gh pr create` prints and the PR a `gh pr view|diff|checks|review|merge` call names.
 - `ui.render` on `AbovePrompt` draws the lines; on `Pane` it draws the details panel. Under **Show steps**, `hooks/steps.ts` turns each poll's answer into the steps, the percent and the after-merge state; it is pure and runs no process.
 - `session.start` reads the settings, restores the list, registers the `pr_status` tool and the `/prs` and `/pr-clear` commands, and sets up the timer that polls every watched PR.
 - `command.run` on `prs` prints the list, toggling any PR URLs given; on `pr-clear` it stops watching every merged or closed PR.
