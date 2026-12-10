@@ -9,11 +9,12 @@ export type View = { number: number; title: string; state: string; isDraft: bool
 // doneAt: when a poll first saw it merged or closed, for "Stop watching after"
 // under "Show steps": steps and progress as last polled; settled: merged and every job and deploy
 // its merge set off finished green (or closed); sawQueue: it was in a merge queue once
+// account: the gh login it polls as, when several github.com accounts are logged in
 export type Provider = 'github' | 'gitlab'
-export type Pr = { url: string; id: string; label: string; pane: string; provider?: Provider; auto?: boolean; dropIfClosed?: boolean; muted?: boolean; view?: View; required: Check[]; others: Check[]; updated?: number; error?: string; doneAt?: number; steps?: Step[]; progress?: Progress; settled?: boolean; sawQueue?: boolean }
+export type Pr = { url: string; id: string; label: string; pane: string; provider?: Provider; auto?: boolean; dropIfClosed?: boolean; muted?: boolean; view?: View; required: Check[]; others: Check[]; updated?: number; error?: string; doneAt?: number; steps?: Step[]; progress?: Progress; settled?: boolean; sawQueue?: boolean; account?: string }
 // what $.store keeps per session (a resume watches the same PRs) or per project root (every new
 // session there does); `at` dates the write, so a session never resumed is pruned
-export type Watched = { url: string; auto?: boolean; muted?: boolean }
+export type Watched = { url: string; auto?: boolean; muted?: boolean; account?: string }
 export type Stored = { at: number; prs: Watched[] }
 
 declare module 'claude-code' {
