@@ -876,6 +876,14 @@ test('a PR the active account cannot see is found under the other one, and its o
   expect(w.tokens.slice(next).every(t => t?.startsWith('tok-personal'))).toBe(true)
 })
 
+test('an account GitHub refuses outright is skipped, not the end of the search', async ($, on) => {
+  const { w } = world(on, {}, { accounts: ['work', 'stale', 'personal'] })
+  w.refuse = (argv, token) => argv[2] !== 'graphql' || token?.startsWith('tok-personal') ? '' : token?.startsWith('tok-stale') ? 'HTTP 401: Bad credentials' : NOT_SEEN
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  expect(await status($)).toContain('merge blocked')
+})
+
 test('a PR no account can see is searched once, then fails like any other', async ($, on) => {
   const { w, clock } = world(on, {}, { accounts: ['work', 'personal'] })
   w.refuse = argv => argv[2] === 'graphql' ? NOT_SEEN : ''

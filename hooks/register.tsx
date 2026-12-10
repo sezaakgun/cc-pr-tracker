@@ -562,9 +562,7 @@ export const register: Register = (on, options) => {
       await attempt('$.ui.status', async () => $.ui.status(text))
     }
 
-    // With several gh accounts on github.com, each PR polls as the account it was watched under:
-    // its token goes to that call's GH_TOKEN, held in memory only. A GH_TOKEN or GITHUB_TOKEN in the
-    // environment (a cloud session) wins over every account, so then none is looked up
+    // tokens stay in memory only: never logged, never in $.state or $.store
     const envToken = !!(await $.env.get('GH_TOKEN') || await $.env.get('GITHUB_TOKEN'))
     const tokens = new Map<string, Promise<string>>()
     const tokenFor = (login: string, fresh: boolean) => {
@@ -647,8 +645,6 @@ export const register: Register = (on, options) => {
       }
       return viaRest(owner, repo, num, login)
     }
-    // the account to poll a PR as: the one it was watched under, else the active one when this poll
-    // is its first (with one account at session start, none: gh's own)
     const accountOf = async (pr: Pr, owner: string) => {
       if (!multi) return undefined
       if (!pr.account && !accountChecked.has(pr.id)) {
@@ -658,8 +654,6 @@ export const register: Register = (on, options) => {
       }
       return pr.account
     }
-    // a repo this account cannot see: each other logged-in account is tried once per PR, and the one
-    // that sees it is kept for the PR and its owner
     const NOT_FOUND = /Could not resolve to a Repository|HTTP 404/i
     const viaAnyAccount = async (pr: Pr, owner: string, repo: string, num: string) => {
       const login = await accountOf(pr, owner)
@@ -670,12 +664,12 @@ export const register: Register = (on, options) => {
         if (logins.length < 2) throw err
         for (const other of new Set([ownerAccount.get(owner), ...logins])) {
           if (!other || other === login) continue
-          try {
-            const found = await viaGitHub(owner, repo, num, other)
-            pr.account = other
-            ownerAccount.set(owner, other)
-            return found
-          } catch (e) { if (!NOT_FOUND.test(String(e))) throw e }
+          // a trial account's refusal (403, a stale token) neither ends the search nor switches the session to REST
+          const found = await (rest ? viaRest : viaGraphql)(owner, repo, num, other).catch(() => undefined)
+          if (!found) continue
+          pr.account = other
+          ownerAccount.set(owner, other)
+          return found
         }
         throw err
       }
