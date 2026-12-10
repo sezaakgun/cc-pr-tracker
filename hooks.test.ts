@@ -22,7 +22,7 @@ const gql = (pr: Record<string, unknown> = {}, checks = [run('lint', null)]) => 
 // the engine beneath the plugin; `w` records what the plugin did and `w.response` is what gh prints
 // `old`: a build before 2.1.289, where $.session.root and $.ui.copy answer nothing
 function world(on: any, store: Record<string, unknown> = {}, { old = false } = {}) {
-  const w = { gh: 0, toasts: [] as string[], response: gql(), logs: [] as string[], opened: [] as Record<string, unknown>[], closed: [] as string[], copied: [] as { text: string; surface?: string }[], copyResult: { isCopied: true } as Record<string, unknown>, ghError: '', bashStdout: '', runs: [] as string[][], notes: [] as string[], surfaces: ['terminal'] as string[], status: [] as (string | undefined)[], hold: undefined as Promise<void> | undefined, surfacesHold: undefined as Promise<void> | undefined, state: undefined as unknown, sessionId: 's1', respond: (argv: string[]) => w.response, refuse: (_argv: string[]) => '' }
+  const w = { gh: 0, glab: 0, toasts: [] as string[], response: gql(), logs: [] as string[], opened: [] as Record<string, unknown>[], closed: [] as string[], copied: [] as { text: string; surface?: string }[], copyResult: { isCopied: true } as Record<string, unknown>, ghError: '', glabError: '', bashStdout: '', runs: [] as string[][], notes: [] as string[], surfaces: ['terminal'] as string[], status: [] as (string | undefined)[], hold: undefined as Promise<void> | undefined, surfacesHold: undefined as Promise<void> | undefined, state: undefined as unknown, sessionId: 's1', respond: (argv: string[]) => w.response, glabRespond: (_argv: string[]) => '{}', refuse: (_argv: string[]) => '', glabRefuse: (_argv: string[]) => '' }
   const clock = mock.clock(on)
   // $.store over `store` itself, so a test reads what the plugin wrote
   on('store.get', async (_$: unknown, e: any) => ({ value: store[e.key] }))
@@ -54,6 +54,12 @@ function world(on: any, store: Record<string, unknown> = {}, { old = false } = {
   on('tool.register', ok({ tool: TOOL }))
   on('process.run', async (_$: unknown, e: any) => {
     w.runs.push([...e.argv])
+    if (e.argv[0] === 'glab') {
+      if (w.hold) await w.hold
+      w.glab++
+      const error = w.glabError || w.glabRefuse(e.argv)
+      return { value: error ? { stdout: '', stderr: error, exitCode: 1 } : { stdout: w.glabRespond(e.argv), stderr: '', exitCode: 0 } }
+    }
     if (e.argv[0] !== 'gh') return { value: { stdout: '', stderr: '', exitCode: 0 } }
     if (w.hold) await w.hold
     w.gh++
@@ -1048,4 +1054,117 @@ test('Show steps: drawing the band spawns no process', { options: { showSteps: t
   const runs = w.runs.length
   for (let i = 0; i < 5; i++) await texts(await band($, 'terminal'))
   expect(w.runs.length).toBe(runs)
+})
+
+const GL_MR = 'https://gitlab.com/team/sub/app/-/merge_requests/42'
+const glApi = (mr: Record<string, unknown> = {}, approvals: Record<string, unknown> = { approved: false, approvals_required: 1, approvals_left: 1, approved_by: [] }, jobs: Record<string, unknown>[] = [{ name: 'test', stage: 'test', status: 'running', allow_failure: false, web_url: 'https://gitlab.com/team/sub/app/-/jobs/101' }]) => (argv: string[]) => {
+  const path = argv[argv.length - 1] ?? ''
+  if (path.endsWith('/approvals')) return JSON.stringify(approvals)
+  if (path.includes('/pipelines/') && path.includes('/jobs')) return JSON.stringify(jobs)
+  return JSON.stringify({ iid: 42, title: 'GitLab feature', state: 'opened', draft: false, detailed_merge_status: 'ci_still_running', head_pipeline: { id: 55, status: 'running', web_url: 'https://gitlab.com/team/sub/app/-/pipelines/55' }, ...mr })
+}
+
+test('GitLab MR: paste watches via glab api, renders side-by-side with GitHub PR, and alerts on job failure', async ($, on) => {
+  const { w, clock } = world(on)
+  w.glabRespond = glApi()
+  await start($)
+  expect(await $.prompt.submit({ text: `${PR} ${GL_MR}`, wait: false })).toEqual({ drop: 'watching org/repo#7, watching team/sub/app!42' })
+  expect(w.runs.some(a => a[0] === 'glab' && a[1] === 'api' && a[2] === '--hostname' && a[3] === 'gitlab.com' && a[4] === 'projects/team%2Fsub%2Fapp/merge_requests/42')).toBe(true)
+  const ui = await band($, 'terminal')
+  const links = (await ui.findAll({ type: 'Link' })).map((l: any) => l.props.label)
+  expect(links).toEqual(['repo#7', 'app!42'])
+  const shown = await texts(ui)
+  expect(shown).toContain('Fix it')
+  expect(shown).toContain('GitLab feature')
+
+  // required job fails on next poll: toast + Claude note with GitLab log link
+  w.glabRespond = glApi(
+    { detailed_merge_status: 'ci_must_pass' },
+    { approved: true, approvals_required: 1, approvals_left: 0, approved_by: [{ user: { username: 'alice' } }] },
+    [
+      { name: 'test', stage: 'test', status: 'failed', allow_failure: false, web_url: 'https://gitlab.com/team/sub/app/-/jobs/101' },
+      { name: 'lint-opt', stage: 'test', status: 'failed', allow_failure: true, web_url: 'https://gitlab.com/team/sub/app/-/jobs/102' },
+    ],
+  )
+  await clock.advance(60_000)
+  expect(w.toasts.some(t => t.includes('app!42') && t.includes('test: pending → fail'))).toBe(true)
+  expect(w.notes.some(n => n.includes('data from GitLab') && n.includes('https://gitlab.com/team/sub/app/-/jobs/101')) || w.logs.some(l => l.includes('$.session.append'))).toBe(true)
+  // optional allow_failure job is not reported as a required failure
+  expect(w.notes.some(n => n.includes('lint-opt'))).toBe(false)
+
+  // pr_status accepts both GitLab URL and group/project!iid
+  const byId = await status($, 'team/sub/app!42')
+  expect(byId).toContain('team/sub/app!42')
+  expect(byId).toContain('approved')
+  expect(byId).toContain('failing optional checks (1):')
+  expect(await status($, GL_MR)).toContain('team/sub/app!42')
+})
+
+test('GitLab MR: self-hosted instance uses its own hostname and id', async ($, on) => {
+  const { w } = world(on)
+  const selfHosted = 'https://git.corp.example/infra/ops/-/merge_requests/12'
+  w.glabRespond = glApi({ iid: 12, title: 'Self-hosted MR', detailed_merge_status: 'mergeable' }, { approved: true, approvals_required: 1, approvals_left: 0, approved_by: [{}] }, [{ name: 'ci', status: 'success', allow_failure: false }])
+  await start($)
+  expect(await $.prompt.submit({ text: selfHosted, wait: false })).toEqual({ drop: 'watching git.corp.example/infra/ops!12' })
+  expect(w.runs.some(a => a[0] === 'glab' && a[2] === '--hostname' && a[3] === 'git.corp.example' && a[4] === 'projects/infra%2Fops/merge_requests/12')).toBe(true)
+  const out = ((await $.command.run({ command: 'prs', args: '' })) as any).text as string
+  expect(out).toContain('ops!12 · clean · approved · ✓1 · Self-hosted MR')
+})
+
+test('GitLab MR: auto-watch via glab mr create, glab mr view/diff/status, and Claude answer', async ($, on) => {
+  const { w } = world(on)
+  w.glabRespond = argv => {
+    if (argv[1] === 'mr' && argv[2] === 'view') return JSON.stringify({ web_url: GL_MR })
+    return glApi()(argv)
+  }
+  await start($)
+  // glab mr create
+  w.bashStdout = `Creating merge request...\n${GL_MR}\n`
+  await $.tool.call({ tool: 'Bash', command: 'glab mr create --fill' } as any)
+  expect(await status($)).toContain('team/sub/app!42')
+
+  // stop watching, then auto-watch via glab mr diff with -R
+  await $.prompt.submit({ text: GL_MR, wait: false })
+  w.bashStdout = ''
+  await $.tool.call({ tool: 'Bash', command: 'glab mr diff !42 -R team/sub/app' } as any)
+  expect(await status($)).toContain('team/sub/app!42')
+  expect(w.runs.some(a => a[0] === 'glab' && a[1] === 'mr' && a[2] === 'view' && a[3] === '42' && a[4] === '-R' && a[5] === 'team/sub/app' && a[6] === '--output' && a[7] === 'json')).toBe(true)
+})
+
+test('GitLab MR: fork MR fetches jobs from head_pipeline.project_id', async ($, on) => {
+  const { w } = world(on)
+  w.glabRespond = glApi(
+    { head_pipeline: { id: 77, project_id: 88551333, status: 'success', web_url: 'https://gitlab.com/fork/app/-/pipelines/77' } },
+    { approved: true, approvals_required: 1, approvals_left: 0, approved_by: [{}] },
+    [{ name: 'build', stage: 'build', status: 'success', allow_failure: false }, { name: 'test', stage: 'test', status: 'success', allow_failure: false }],
+  )
+  await start($)
+  await $.prompt.submit({ text: GL_MR, wait: false })
+  expect(await status($, 'team/sub/app!42')).toContain('required checks (2):')
+  expect(w.runs.some(a => a[0] === 'glab' && a[4] === 'projects/88551333/pipelines/77/jobs?per_page=100')).toBe(true)
+})
+
+test('GitLab MR: glab failure shows glab failed on the line', async ($, on) => {
+  const { w } = world(on)
+  w.glabError = '401 Unauthorized'
+  await start($)
+  await $.prompt.submit({ text: GL_MR, wait: false })
+  expect(await texts(await band($, 'terminal'))).toContain('app!42 glab failed: 401 Unauthorized')
+})
+
+test('GitLab MR: flash strip, /pr-clear, and Mute all description auto-adapt to MR wording', async ($, on) => {
+  const { w, clock } = world(on)
+  w.glabRespond = glApi()
+  await start($)
+  await $.prompt.submit({ text: GL_MR, wait: false })
+  const desc = await $.config.describe({ key: 'cc-pr-tracker.muteAll', label: 'Mute all', description: 'Silences alerts.', isHidden: false } as any)
+  expect((desc as any).description).toBe('Silences alerts. Now watching 1 MR.')
+
+  w.glabRespond = glApi({ detailed_merge_status: 'ci_must_pass' }, { approved: false, approvals_left: 1, approved_by: [] }, [{ name: 'test', status: 'failed', allow_failure: false }])
+  await clock.advance(60_000)
+  expect(await texts(await band($, 'terminal'))).toContain('● MR checks changed')
+
+  w.glabRespond = glApi({ state: 'merged', merged_at: '2026-10-05T12:00:00Z' })
+  await clock.advance(60_000)
+  expect(((await $.command.run({ command: 'pr-clear', args: '' })) as any).text).toBe('stopped watching 1 merged or closed MR')
 })
