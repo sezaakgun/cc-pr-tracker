@@ -17,7 +17,7 @@ The plugin is a [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/o
 ## Requirements
 
 - Claude Code 2.1.289 or later for everything (`claude --version`; mods load by default from 2.1.287). Older builds still watch and alert, but keep the list in memory only, send Claude no note and cannot copy. Before 2.1.287, function hooks were in early access and load only with `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` set; 2.1.287 and later ignore that variable, so remove it if you set it.
-- [GitHub CLI](https://cli.github.com) (`gh`), logged in with access to the GitHub repos you watch (`gh auth status`). In a claude.ai/code cloud session `gh` comes set up for the repos the session was given, and since that session refuses GraphQL, polls go over the REST API there (see [How it works](#how-it-works)).
+- [GitHub CLI](https://cli.github.com) (`gh`), logged in with access to the GitHub repos you watch (`gh auth status`). In a claude.ai/code cloud session `gh` comes set up for the repos the session was given, and since that session refuses GraphQL, polls go over the REST API there (see [How it works](#how-it-works)). With several `gh` accounts on github.com, each PR keeps polling as the account that was active when it was first watched, so `gh auth switch` afterwards does not break it (see [Several gh accounts](#several-gh-accounts)).
 - Optional: [GitLab CLI](https://gitlab.com/gitlab-org/cli) (`glab`), logged in with access to the GitLab projects you watch (`glab auth status`), for watching GitLab merge requests on `gitlab.com` or self-hosted GitLab instances.
 - Optional: macOS for sounds (`afplay` with the system sounds) and `open`. On Linux, `xdg-open` is tried when `open` is absent, and there is no sound.
 - Optional: [cmux](https://cmux.com) for pane flashes and workspace notifications. Outside cmux an alert is the toast, the strip, the sound and the note to Claude.
@@ -196,6 +196,16 @@ An alert also calls `$.session.append` to add a user-role note Claude reads but 
 The calls that arrived after 2.1.269 (`$.session.root`, `$.state`, `$.session.append`, `$.ui.copy`, the `session.end` event) are each guarded: on an older build the call fails, is logged once, and the plugin carries on in memory as 0.2 did.
 
 Each poll is one read-only GraphQL call through `gh api graphql`: the PR's title, state, merge state and review decision, plus every check on its head commit with GitHub's own `isRequired` flag. Like `gh pr checks`, only the latest run of each check is kept: runs are grouped by app, workflow, event and name, so a re-run replaces the run it superseded while same-named checks from another workflow or event stay separate. The plugin maps check states to the same `pass` / `fail` / `pending` / `cancel` / `skipping` buckets that `gh pr checks` uses. When GitHub refuses GraphQL (a claude.ai/code cloud session says `GraphQL is not available`, or any HTTP 403), the session switches to the REST API for good: the PR, its head commit's check runs and statuses, its reviews, and the base branch's protection and rulesets, four to six calls per PR per poll. A failed poll keeps the previous values and marks the line `refresh failed`, so a network blip is not reported as a change. Every call has a 30-second timeout.
+
+### Several gh accounts
+
+When `gh auth status` lists more than one github.com account at session start, each GitHub PR is polled as one of them:
+
+- The first poll records the active account with the PR (`$.state` and the stored watch list keep the login, never the token).
+- That account's token is read once with `gh auth token --hostname github.com --user <login>`, kept in memory only, and passed as `GH_TOKEN` to the PR's `gh api` calls. On an HTTP 401 it is read once more.
+- When a poll answers `Could not resolve to a Repository` or HTTP 404, or the PR's account has since been logged out, every other logged-in account is tried once for that PR. The account that sees it is kept for the PR, and for its owner's next PRs in this session.
+
+With one account, with `GH_TOKEN` or `GITHUB_TOKEN` already set (a cloud session), or with a `gh` too old for `gh auth status --json`, polls run as `gh`'s own account as before. The mod never runs `gh auth switch`.
 
 ## Develop
 

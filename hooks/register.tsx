@@ -543,7 +543,7 @@ export const register: Register = (on, options) => {
       const key = storeKey
       if (!key) return
       // dated by the latest poll: every poll saves, so a list not polled for 30 days is pruned
-      const watched: Stored = { at: Math.max(0, ...list.map(pr => pr.updated ?? 0)), prs: list.map((pr): Watched => ({ url: pr.url, auto: pr.auto, muted: pr.muted })) }
+      const watched: Stored = { at: Math.max(0, ...list.map(pr => pr.updated ?? 0)), prs: list.map((pr): Watched => ({ url: pr.url, auto: pr.auto, muted: pr.muted, ...(pr.account ? { account: pr.account } : {}) })) }
       attempt('$.store.set', () => list.length ? $.store.set(key, watched) : $.store.delete(key))
     }
 
@@ -562,11 +562,44 @@ export const register: Register = (on, options) => {
       await attempt('$.ui.status', async () => $.ui.status(text))
     }
 
-    const gh = async (args: string[]) => {
-      const { stdout, stderr, exitCode } = await $.process.run(['gh', ...args], { timeoutMs: 30_000 })
+    // tokens stay in memory only: never logged, never in $.state or $.store
+    const envToken = !!(await $.env.get('GH_TOKEN') || await $.env.get('GITHUB_TOKEN'))
+    const tokens = new Map<string, Promise<string>>()
+    // stale: the token a 401 refused; parallel calls refused the same token share one new read
+    const tokenFor = (login: string, stale?: Promise<string>) => {
+      const known = tokens.get(login)
+      if (known && known !== stale) return known
+      const p = $.process.run(['gh', 'auth', 'token', '--hostname', 'github.com', '--user', login], { timeoutMs: 30_000 }).then(res => {
+        if (res.exitCode) throw new Error(`no token for ${login}: ${res.stderr.trim() || `gh auth token exited ${res.exitCode}`}`)
+        return res.stdout.trim()
+      })
+      tokens.set(login, p)
+      p.catch(() => { if (tokens.get(login) === p) tokens.delete(login) })
+      return p
+    }
+    const gh = async (args: string[], login?: string) => {
+      const run = async (token?: Promise<string>) => $.process.run(['gh', ...args], { timeoutMs: 30_000, ...(token ? { env: { GH_TOKEN: await token } } : {}) })
+      const token = login ? tokenFor(login) : undefined
+      let { stdout, stderr, exitCode } = await run(token)
+      // a token revoked or refreshed since it was read: read it once more
+      if (exitCode && login && /HTTP 401|Bad credentials/i.test(stderr)) ({ stdout, stderr, exitCode } = await run(tokenFor(login, token)))
       if (exitCode) throw new Error(stderr.trim() || `gh exited ${exitCode}`)
       return JSON.parse(stdout)
     }
+    // the logged-in github.com accounts and the active one; none when gh cannot say (older than --json)
+    const accounts = async (): Promise<{ logins: string[]; active?: string }> => {
+      if (envToken) return { logins: [] }
+      const out = await gh(['auth', 'status', '--hostname', 'github.com', '--json', 'hosts']).catch(() => undefined)
+      const list: { login?: string; active?: boolean; state?: string }[] = Array.isArray(out?.hosts?.['github.com']) ? out.hosts['github.com'] : []
+      const ok = list.filter(a => a.state === 'success' && a.login)
+      return { logins: ok.map(a => a.login as string), active: ok.find(a => a.active)?.login }
+    }
+    // not awaited here, so a session start never waits on gh
+    const multi = accounts().then(a => a.logins.length > 1)
+    // per session: the account a search found for an owner's PRs, tried first for that owner's next PR
+    const ownerAccount = new Map<string, string>()
+    const accountChecked = new Set<string>()
+    const searched = new Set<string>()
     const glab = async (args: string[]) => {
       const { stdout, stderr, exitCode } = await $.process.run(['glab', ...args], { timeoutMs: 30_000 })
       if (exitCode) throw new Error(stderr.trim() || `glab exited ${exitCode}`)
@@ -585,22 +618,64 @@ export const register: Register = (on, options) => {
       return fromGitLab(mr, approvals, Array.isArray(jobs) ? jobs : [])
     }
     // -f keeps owner and repo as strings (a repo named 2048 would otherwise be sent as a number)
-    const viaGraphql = async (owner: string, repo: string, num: string) =>
-      (await gh(['api', 'graphql', '-f', `query=${queryFor(cfg.showSteps)}`, '-f', `o=${owner}`, '-f', `r=${repo}`, '-F', `n=${num}`])).data?.repository?.pullRequest
+    const viaGraphql = async (owner: string, repo: string, num: string, login?: string) =>
+      (await gh(['api', 'graphql', '-f', `query=${queryFor(cfg.showSteps)}`, '-f', `o=${owner}`, '-f', `r=${repo}`, '-F', `n=${num}`], login)).data?.repository?.pullRequest
     // four to six REST calls where one GraphQL call is refused; a branch's protection or rulesets
     // the token cannot read leave its checks optional
-    const viaRest = async (owner: string, repo: string, num: string) => {
+    const viaRest = async (owner: string, repo: string, num: string, login?: string) => {
       const at = `repos/${owner}/${repo}`
-      const pull = await gh(['api', `${at}/pulls/${num}`])
+      const api = (path: string) => gh(['api', path], login)
+      const pull = await api(`${at}/pulls/${num}`)
       const base = pull.base?.ref, sha = pull.head?.sha
       const [runs, status, reviews, branch, rules] = await Promise.all([
-        gh(['api', `${at}/commits/${sha}/check-runs?per_page=100`]),
-        gh(['api', `${at}/commits/${sha}/status?per_page=100`]),
-        gh(['api', `${at}/pulls/${num}/reviews?per_page=100`]),
-        gh(['api', `${at}/branches/${base}`]).catch(() => undefined),
-        gh(['api', `${at}/rules/branches/${base}`]).catch(() => undefined),
+        api(`${at}/commits/${sha}/check-runs?per_page=100`),
+        api(`${at}/commits/${sha}/status?per_page=100`),
+        api(`${at}/pulls/${num}/reviews?per_page=100`),
+        api(`${at}/branches/${base}`).catch(() => undefined),
+        api(`${at}/rules/branches/${base}`).catch(() => undefined),
       ])
       return fromRest(pull, runs.check_runs ?? [], status.statuses ?? [], reviews ?? [], requiredOf(branch, rules))
+    }
+    const viaGitHub = async (owner: string, repo: string, num: string, login?: string) => {
+      if (!rest) {
+        try { return await viaGraphql(owner, repo, num, login) } catch (err) {
+          // a session that refuses GraphQL (claude.ai/code says "GraphQL is not available") or a
+          // token that may not use it: REST from now on; any other failure is the PR's own
+          if (!/not available|HTTP 403/i.test(String(err))) throw err
+          rest = true
+          say('GitHub refused GraphQL; polling over the REST API from now on')
+        }
+      }
+      return viaRest(owner, repo, num, login)
+    }
+    const accountOf = async (pr: Pr, owner: string) => {
+      if (!await multi) return undefined
+      if (!pr.account && !accountChecked.has(pr.id)) {
+        accountChecked.add(pr.id)
+        const { logins, active } = await accounts()
+        if (logins.length > 1) pr.account = ownerAccount.get(owner) ?? active
+      }
+      return pr.account
+    }
+    // no token for: the PR's account was logged out since it was recorded
+    const NOT_FOUND = /Could not resolve to a Repository|HTTP 404|no token for/i
+    const viaAnyAccount = async (pr: Pr, owner: string, repo: string, num: string) => {
+      const login = await accountOf(pr, owner)
+      try { return await viaGitHub(owner, repo, num, login) } catch (err) {
+        if (!await multi || searched.has(pr.id) || !NOT_FOUND.test(String(err))) throw err
+        searched.add(pr.id)
+        const { logins, active } = await accounts()
+        for (const other of new Set([ownerAccount.get(owner), ...logins])) {
+          if (!other || other === (login ?? active) || !logins.includes(other)) continue
+          // a trial account's refusal (403, a stale token) neither ends the search nor switches the session to REST
+          const found = await (rest ? viaRest : viaGraphql)(owner, repo, num, other).catch(() => undefined)
+          if (!found) continue
+          pr.account = other
+          ownerAccount.set(owner, other)
+          return found
+        }
+        throw err
+      }
     }
 
     // `gh pr view <selector> --json url` / `glab mr view <selector> --output json`, once per selector and repo
@@ -636,16 +711,7 @@ export const register: Register = (on, options) => {
           found = await viaGitLab(parsed.host, parsed.project, parsed.num)
         } else {
           const [owner, repo] = parsed.project.split('/')
-          if (!rest) {
-            try { found = await viaGraphql(owner, repo, parsed.num) } catch (err) {
-              // a session that refuses GraphQL (claude.ai/code says "GraphQL is not available") or a
-              // token that may not use it: REST from now on; any other failure is the PR's own
-              if (!/not available|HTTP 403/i.test(String(err))) throw err
-              rest = true
-              say('GitHub refused GraphQL; polling over the REST API from now on')
-            }
-          }
-          if (rest) found = await viaRest(owner, repo, parsed.num)
+          found = await viaAnyAccount(pr, owner, repo, parsed.num)
         }
         if (!found) throw new Error(parsed.provider === 'gitlab' ? 'MR not found' : 'PR not found')
         const { number, commits, reviewRequests, mergeQueueEntry, mergeCommit, ...view } = found as ReturnType<typeof fromRest> & StepsFields
@@ -824,7 +890,7 @@ export const register: Register = (on, options) => {
       // before 0.4 a project's list was stored bare
       for (const w of (Array.isArray(stored) ? stored : stored?.prs) ?? []) {
         const p = parseUrl(w.url)
-        if (p) watch(p, w.auto, { muted: w.muted, dropIfClosed: true })
+        if (p) watch(p, w.auto, { muted: w.muted, dropIfClosed: true, account: w.account })
       }
     }
     // a session left with PRs keeps its key; one not polled for 30 days is not coming back

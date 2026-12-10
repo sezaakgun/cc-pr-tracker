@@ -21,15 +21,16 @@ const gql = (pr: Record<string, unknown> = {}, checks = [run('lint', null)]) => 
 
 // the engine beneath the plugin; `w` records what the plugin did and `w.response` is what gh prints
 // `old`: a build before 2.1.289, where $.session.root and $.ui.copy answer nothing
-function world(on: any, store: Record<string, unknown> = {}, { old = false } = {}) {
-  const w = { gh: 0, glab: 0, toasts: [] as string[], response: gql(), logs: [] as string[], opened: [] as Record<string, unknown>[], closed: [] as string[], copied: [] as { text: string; surface?: string }[], copyResult: { isCopied: true } as Record<string, unknown>, ghError: '', glabError: '', bashStdout: '', runs: [] as string[][], notes: [] as string[], surfaces: ['terminal'] as string[], status: [] as (string | undefined)[], hold: undefined as Promise<void> | undefined, surfacesHold: undefined as Promise<void> | undefined, state: undefined as unknown, sessionId: 's1', respond: (argv: string[]) => w.response, glabRespond: (_argv: string[]) => '{}', refuse: (_argv: string[]) => '', glabRefuse: (_argv: string[]) => '' }
+// `env`: the session's environment; `accounts`: the github.com accounts gh is logged in to, the active one first
+function world(on: any, store: Record<string, unknown> = {}, { old = false, env = {} as Record<string, string>, accounts = [] as string[] } = {}) {
+  const w = { gh: 0, glab: 0, toasts: [] as string[], response: gql(), logs: [] as string[], opened: [] as Record<string, unknown>[], closed: [] as string[], copied: [] as { text: string; surface?: string }[], copyResult: { isCopied: true } as Record<string, unknown>, ghError: '', glabError: '', bashStdout: '', runs: [] as string[][], notes: [] as string[], surfaces: ['terminal'] as string[], status: [] as (string | undefined)[], hold: undefined as Promise<void> | undefined, surfacesHold: undefined as Promise<void> | undefined, state: undefined as unknown, sessionId: 's1', respond: (argv: string[]) => w.response, glabRespond: (_argv: string[]) => '{}', refuse: (_argv: string[], _token?: string) => '', accounts, active: accounts[0], tokenReads: 0, tokens: [] as (string | undefined)[], authRuns: [] as string[][], glabRefuse: (_argv: string[]) => '' }
   const clock = mock.clock(on)
   // $.store over `store` itself, so a test reads what the plugin wrote
   on('store.get', async (_$: unknown, e: any) => ({ value: store[e.key] }))
   on('store.set', async (_$: unknown, e: any) => { store[e.key] = e.value; return { value: undefined } })
   on('store.delete', async (_$: unknown, e: any) => { delete store[e.key]; return { value: undefined } })
   on('store.keys', async () => ({ value: Object.keys(store) }))
-  mock.env(on, {})
+  mock.env(on, env)
   const ok = (value?: unknown) => async () => ({ value })
   for (const ev of ['session.start', 'session.end']) on(ev, async (_$: unknown, e: any) => e)
   on('turn.complete', async (_$: unknown, e: any) => ({ text: e.answer }))
@@ -53,6 +54,17 @@ function world(on: any, store: Record<string, unknown> = {}, { old = false } = {
   if (!old) on('session.append', async (_$: unknown, e: any, next: any) => { w.notes.push(e.message.content[0].text); return next(e) })
   on('tool.register', ok({ tool: TOOL }))
   on('process.run', async (_$: unknown, e: any) => {
+    // gh auth answers from `accounts`, a token being the login and the read's number
+    if (e.argv[0] === 'gh' && e.argv[1] === 'auth') {
+      w.authRuns.push([...e.argv])
+      if (e.argv[2] === 'token') {
+        const login = e.argv[e.argv.indexOf('--user') + 1]
+        if (!w.accounts.includes(login)) return { value: { stdout: '', stderr: `no oauth token found for github.com account ${login}`, exitCode: 1 } }
+        return { value: { stdout: `tok-${login}-${++w.tokenReads}\n`, stderr: '', exitCode: 0 } }
+      }
+      const hosts = { 'github.com': w.accounts.map(login => ({ host: 'github.com', login, active: login === w.active, state: 'success' })) }
+      return { value: { stdout: JSON.stringify({ hosts }), stderr: '', exitCode: 0 } }
+    }
     w.runs.push([...e.argv])
     if (e.argv[0] === 'glab') {
       if (w.hold) await w.hold
@@ -63,7 +75,9 @@ function world(on: any, store: Record<string, unknown> = {}, { old = false } = {
     if (e.argv[0] !== 'gh') return { value: { stdout: '', stderr: '', exitCode: 0 } }
     if (w.hold) await w.hold
     w.gh++
-    const error = w.ghError || w.refuse(e.argv)
+    const token = (e.init ?? e).env?.GH_TOKEN
+    w.tokens.push(token)
+    const error = w.ghError || w.refuse(e.argv, token)
     return { value: error ? { stdout: '', stderr: error, exitCode: 1 } : { stdout: w.respond(e.argv), stderr: '', exitCode: 0 } }
   })
   on('ui.close', async (_$: unknown, e: any) => { w.closed.push(e.id); return { value: undefined } })
@@ -826,6 +840,110 @@ test('GitHub refusing GraphQL: polls go over REST, required checks from the bran
   // GraphQL is asked once, then never again
   await status($)
   expect(w.runs.filter(argv => argv[2] === 'graphql').length).toBe(1)
+})
+
+// ---- several gh accounts (issue #17)
+
+const NOT_SEEN = "GraphQL: Could not resolve to a Repository with the name 'org/repo'. (repository)"
+
+test('one gh account: polls run as gh itself, with no token passed', async ($, on) => {
+  const { w } = world(on, {}, { accounts: ['work'] })
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  await status($)
+  expect(w.tokens.every(t => t === undefined)).toBe(true)
+  expect(w.authRuns.filter(a => a[2] === 'token')).toEqual([])
+})
+
+test('two gh accounts: a PR keeps polling as the account it was watched under after a switch', async ($, on) => {
+  const { w, clock } = world(on, {}, { accounts: ['personal', 'work'] })
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  w.active = 'work'
+  await clock.advance(60_000)
+  expect(w.gh).toBe(2)
+  expect(w.tokens).toEqual(['tok-personal-1', 'tok-personal-1'])
+})
+
+test('a PR the active account cannot see is found under the other one, and its owner\'s next PR starts there', async ($, on) => {
+  const { w, clock } = world(on, {}, { accounts: ['work', 'personal'] })
+  w.refuse = (argv, token) => argv[2] === 'graphql' && !token?.startsWith('tok-personal') ? NOT_SEEN : ''
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  expect(await status($)).toContain('merge blocked')
+  const polls = w.tokens.length
+  await clock.advance(60_000)
+  expect(w.tokens.slice(polls)).toEqual(['tok-personal-2'])
+  const next = w.tokens.length
+  await $.prompt.submit({ text: 'https://github.com/org/repo/pull/8', wait: false })
+  await status($, 'org/repo#8')
+  expect(w.tokens.slice(next).every(t => t?.startsWith('tok-personal'))).toBe(true)
+})
+
+test('an account GitHub refuses outright is skipped, not the end of the search', async ($, on) => {
+  const { w } = world(on, {}, { accounts: ['work', 'stale', 'personal'] })
+  w.refuse = (argv, token) => argv[2] !== 'graphql' || token?.startsWith('tok-personal') ? '' : token?.startsWith('tok-stale') ? 'HTTP 401: Bad credentials' : NOT_SEEN
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  expect(await status($)).toContain('merge blocked')
+})
+
+test('a PR no account can see is searched once, then fails like any other', async ($, on) => {
+  const { w, clock } = world(on, {}, { accounts: ['work', 'personal'] })
+  w.refuse = argv => argv[2] === 'graphql' ? NOT_SEEN : ''
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  expect(await status($)).toContain('gh failed: GraphQL: Could not resolve')
+  const polls = w.gh
+  await clock.advance(60_000)
+  expect(w.gh - polls).toBe(1)
+})
+
+test('a token GitHub refuses is read once more', async ($, on) => {
+  const { w } = world(on, {}, { accounts: ['work', 'personal'] })
+  w.refuse = (_argv, token) => token === 'tok-work-1' ? 'HTTP 401: Bad credentials' : ''
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  expect(await status($)).toContain('merge blocked')
+  expect(w.tokens).toContain('tok-work-2')
+})
+
+test('REST calls that all hit a 401 on the same token read it once more, together', async ($, on) => {
+  const { w } = world(on, {}, { accounts: ['work', 'personal'] })
+  w.refuse = (argv, token) => argv[2] === 'graphql' ? 'gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API (HTTP 403)' : token === 'tok-work-1' && argv[2] !== 'repos/org/repo/pulls/7' ? 'HTTP 401: Bad credentials' : ''
+  w.respond = argv => argv[2].includes('/reviews') || argv[2].includes('/rules/') ? '[]' : JSON.stringify({ number: 7, title: 'Fix it', state: 'open', base: { ref: 'main' }, head: { sha: 'abc' } })
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  await status($)
+  expect(w.authRuns.filter(a => a[2] === 'token').length).toBe(2)
+})
+
+test('a stored account since logged out: the PR is found under one still logged in', async ($, on) => {
+  const store: Record<string, unknown> = { 'session:s1': { at: 0, prs: [{ url: PR, auto: false, account: 'personal' }] } }
+  const { w } = world(on, store, { accounts: ['work', 'other'] })
+  w.refuse = (argv, token) => argv[2] === 'graphql' && token === 'tok-other-1' ? NOT_SEEN : ''
+  await start($)
+  expect(await status($)).toContain('merge blocked')
+  expect(w.tokens.at(-1)).toMatch(/^tok-work-/)
+  expect((store['session:s1'] as any).prs).toEqual([{ url: PR, auto: false, account: 'work' }])
+})
+
+test('GH_TOKEN in the environment: no account is looked up', async ($, on) => {
+  const { w } = world(on, {}, { accounts: ['work', 'personal'], env: { GH_TOKEN: 'cloud' } })
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  await status($)
+  expect(w.authRuns).toEqual([])
+  expect(w.tokens.every(t => t === undefined)).toBe(true)
+})
+
+test('a resumed session polls each stored PR as its stored account, and stores it again', async ($, on) => {
+  const store: Record<string, unknown> = { 'session:s1': { at: 0, prs: [{ url: PR, auto: false, account: 'personal' }] } }
+  const { w } = world(on, store, { accounts: ['work', 'personal'] })
+  await start($)
+  await status($)
+  expect(w.tokens.every(t => t?.startsWith('tok-personal'))).toBe(true)
+  expect((store['session:s1'] as any).prs).toEqual([{ url: PR, auto: false, account: 'personal' }])
 })
 
 // ---- what is drawn, on each surface that draws the band and panes
