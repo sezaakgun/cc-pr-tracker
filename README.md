@@ -202,8 +202,8 @@ Each poll is one read-only GraphQL call through `gh api graphql`: the PR's title
 When `gh auth status` lists more than one github.com account at session start, each GitHub PR is polled as one of them:
 
 - The first poll records the active account with the PR (`$.state` and the stored watch list keep the login, never the token).
-- Every poll reads that account's token with `gh auth token --user <login>`, keeps it in memory only, and passes it as `GH_TOKEN` to that poll's `gh api` calls. On an HTTP 401 the token is read once more.
-- When a poll answers `Could not resolve to a Repository` or HTTP 404, every other logged-in account is tried once for that PR. The account that sees it is kept for the PR, and for its owner's next PRs in this session.
+- That account's token is read once with `gh auth token --hostname github.com --user <login>`, kept in memory only, and passed as `GH_TOKEN` to the PR's `gh api` calls. On an HTTP 401 it is read once more.
+- When a poll answers `Could not resolve to a Repository` or HTTP 404, or the PR's account has since been logged out, every other logged-in account is tried once for that PR. The account that sees it is kept for the PR, and for its owner's next PRs in this session.
 
 With one account, with `GH_TOKEN` or `GITHUB_TOKEN` already set (a cloud session), or with a `gh` too old for `gh auth status --json`, polls run as `gh`'s own account as before. The mod never runs `gh auth switch`.
 

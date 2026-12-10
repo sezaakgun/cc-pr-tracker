@@ -565,11 +565,12 @@ export const register: Register = (on, options) => {
     // tokens stay in memory only: never logged, never in $.state or $.store
     const envToken = !!(await $.env.get('GH_TOKEN') || await $.env.get('GITHUB_TOKEN'))
     const tokens = new Map<string, Promise<string>>()
-    const tokenFor = (login: string, fresh: boolean) => {
+    // stale: the token a 401 refused; parallel calls refused the same token share one new read
+    const tokenFor = (login: string, stale?: Promise<string>) => {
       const known = tokens.get(login)
-      if (known && !fresh) return known
+      if (known && known !== stale) return known
       const p = $.process.run(['gh', 'auth', 'token', '--hostname', 'github.com', '--user', login], { timeoutMs: 30_000 }).then(res => {
-        if (res.exitCode) throw new Error(res.stderr.trim() || `gh auth token exited ${res.exitCode}`)
+        if (res.exitCode) throw new Error(`no token for ${login}: ${res.stderr.trim() || `gh auth token exited ${res.exitCode}`}`)
         return res.stdout.trim()
       })
       tokens.set(login, p)
@@ -577,10 +578,11 @@ export const register: Register = (on, options) => {
       return p
     }
     const gh = async (args: string[], login?: string) => {
-      const run = async (fresh: boolean) => $.process.run(['gh', ...args], { timeoutMs: 30_000, ...(login ? { env: { GH_TOKEN: await tokenFor(login, fresh) } } : {}) })
-      let { stdout, stderr, exitCode } = await run(false)
+      const run = async (token?: Promise<string>) => $.process.run(['gh', ...args], { timeoutMs: 30_000, ...(token ? { env: { GH_TOKEN: await token } } : {}) })
+      const token = login ? tokenFor(login) : undefined
+      let { stdout, stderr, exitCode } = await run(token)
       // a token revoked or refreshed since it was read: read it once more
-      if (exitCode && login && /HTTP 401|Bad credentials/i.test(stderr)) ({ stdout, stderr, exitCode } = await run(true))
+      if (exitCode && login && /HTTP 401|Bad credentials/i.test(stderr)) ({ stdout, stderr, exitCode } = await run(tokenFor(login, token)))
       if (exitCode) throw new Error(stderr.trim() || `gh exited ${exitCode}`)
       return JSON.parse(stdout)
     }
@@ -592,8 +594,9 @@ export const register: Register = (on, options) => {
       const ok = list.filter(a => a.state === 'success' && a.login)
       return { logins: ok.map(a => a.login as string), active: ok.find(a => a.active)?.login }
     }
+    // not awaited here, so a session start never waits on gh
+    const multi = accounts().then(a => a.logins.length > 1)
     // per session: the account a search found for an owner's PRs, tried first for that owner's next PR
-    const multi = (await accounts()).logins.length > 1
     const ownerAccount = new Map<string, string>()
     const accountChecked = new Set<string>()
     const searched = new Set<string>()
@@ -646,7 +649,7 @@ export const register: Register = (on, options) => {
       return viaRest(owner, repo, num, login)
     }
     const accountOf = async (pr: Pr, owner: string) => {
-      if (!multi) return undefined
+      if (!await multi) return undefined
       if (!pr.account && !accountChecked.has(pr.id)) {
         accountChecked.add(pr.id)
         const { logins, active } = await accounts()
@@ -654,16 +657,16 @@ export const register: Register = (on, options) => {
       }
       return pr.account
     }
-    const NOT_FOUND = /Could not resolve to a Repository|HTTP 404/i
+    // no token for: the PR's account was logged out since it was recorded
+    const NOT_FOUND = /Could not resolve to a Repository|HTTP 404|no token for/i
     const viaAnyAccount = async (pr: Pr, owner: string, repo: string, num: string) => {
       const login = await accountOf(pr, owner)
       try { return await viaGitHub(owner, repo, num, login) } catch (err) {
-        if (!multi || searched.has(pr.id) || !NOT_FOUND.test(String(err))) throw err
+        if (!await multi || searched.has(pr.id) || !NOT_FOUND.test(String(err))) throw err
         searched.add(pr.id)
-        const { logins } = await accounts()
-        if (logins.length < 2) throw err
+        const { logins, active } = await accounts()
         for (const other of new Set([ownerAccount.get(owner), ...logins])) {
-          if (!other || other === login) continue
+          if (!other || other === (login ?? active) || !logins.includes(other)) continue
           // a trial account's refusal (403, a stale token) neither ends the search nor switches the session to REST
           const found = await (rest ? viaRest : viaGraphql)(owner, repo, num, other).catch(() => undefined)
           if (!found) continue

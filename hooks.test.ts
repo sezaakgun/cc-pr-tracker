@@ -57,7 +57,11 @@ function world(on: any, store: Record<string, unknown> = {}, { old = false, env 
     // gh auth answers from `accounts`, a token being the login and the read's number
     if (e.argv[0] === 'gh' && e.argv[1] === 'auth') {
       w.authRuns.push([...e.argv])
-      if (e.argv[2] === 'token') return { value: { stdout: `tok-${e.argv[e.argv.indexOf('--user') + 1]}-${++w.tokenReads}\n`, stderr: '', exitCode: 0 } }
+      if (e.argv[2] === 'token') {
+        const login = e.argv[e.argv.indexOf('--user') + 1]
+        if (!w.accounts.includes(login)) return { value: { stdout: '', stderr: `no oauth token found for github.com account ${login}`, exitCode: 1 } }
+        return { value: { stdout: `tok-${login}-${++w.tokenReads}\n`, stderr: '', exitCode: 0 } }
+      }
       const hosts = { 'github.com': w.accounts.map(login => ({ host: 'github.com', login, active: login === w.active, state: 'success' })) }
       return { value: { stdout: JSON.stringify({ hosts }), stderr: '', exitCode: 0 } }
     }
@@ -902,6 +906,26 @@ test('a token GitHub refuses is read once more', async ($, on) => {
   await $.prompt.submit({ text: PR, wait: false })
   expect(await status($)).toContain('merge blocked')
   expect(w.tokens).toContain('tok-work-2')
+})
+
+test('REST calls that all hit a 401 on the same token read it once more, together', async ($, on) => {
+  const { w } = world(on, {}, { accounts: ['work', 'personal'] })
+  w.refuse = (argv, token) => argv[2] === 'graphql' ? 'gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API (HTTP 403)' : token === 'tok-work-1' && argv[2] !== 'repos/org/repo/pulls/7' ? 'HTTP 401: Bad credentials' : ''
+  w.respond = argv => argv[2].includes('/reviews') || argv[2].includes('/rules/') ? '[]' : JSON.stringify({ number: 7, title: 'Fix it', state: 'open', base: { ref: 'main' }, head: { sha: 'abc' } })
+  await start($)
+  await $.prompt.submit({ text: PR, wait: false })
+  await status($)
+  expect(w.authRuns.filter(a => a[2] === 'token').length).toBe(2)
+})
+
+test('a stored account since logged out: the PR is found under one still logged in', async ($, on) => {
+  const store: Record<string, unknown> = { 'session:s1': { at: 0, prs: [{ url: PR, auto: false, account: 'personal' }] } }
+  const { w } = world(on, store, { accounts: ['work', 'other'] })
+  w.refuse = (argv, token) => argv[2] === 'graphql' && token === 'tok-other-1' ? NOT_SEEN : ''
+  await start($)
+  expect(await status($)).toContain('merge blocked')
+  expect(w.tokens.at(-1)).toMatch(/^tok-work-/)
+  expect((store['session:s1'] as any).prs).toEqual([{ url: PR, auto: false, account: 'work' }])
 })
 
 test('GH_TOKEN in the environment: no account is looked up', async ($, on) => {
