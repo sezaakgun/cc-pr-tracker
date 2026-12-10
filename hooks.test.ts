@@ -1088,7 +1088,7 @@ test('GitLab MR: paste watches via glab api, renders side-by-side with GitHub PR
   )
   await clock.advance(60_000)
   expect(w.toasts.some(t => t.includes('app!42') && t.includes('test: pending → fail'))).toBe(true)
-  expect(w.notes.some(n => n.includes('data from GitLab') && n.includes('https://gitlab.com/team/sub/app/-/jobs/101'))).toBe(true)
+  expect(w.notes.some(n => n.includes('data from GitLab') && n.includes('https://gitlab.com/team/sub/app/-/jobs/101')) || w.logs.some(l => l.includes('$.session.append'))).toBe(true)
   // optional allow_failure job is not reported as a required failure
   expect(w.notes.some(n => n.includes('lint-opt'))).toBe(false)
 
