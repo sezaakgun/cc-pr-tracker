@@ -1,7 +1,7 @@
 {
   "name": "cc-pr-tracker",
   "version": "0.7.1",
-  "description": "Watch GitHub PRs from a Claude Code session: merge state, review and required checks above the prompt, with alerts when they change",
+  "description": "Watch GitHub PRs and GitLab MRs from a Claude Code session: merge state, review and required checks above the prompt, with alerts when they change",
   "author": {
     "name": "Seza Akgün"
   },
@@ -11,7 +11,9 @@
   "types": "./types/index.d.ts",
   "keywords": [
     "github",
+    "gitlab",
     "pull-requests",
+    "merge-requests",
     "ci",
     "function-hooks",
     "cmux"
@@ -49,13 +51,13 @@
     "pollSeconds": {
       "type": "number",
       "title": "Poll every (seconds)",
-      "description": "How often each watched PR is checked, one GitHub GraphQL call per PR. 30 to 3600; a value outside is held to the nearer end.",
+      "description": "How often each watched PR or MR is checked (one GitHub GraphQL call or GitLab REST poll per item). 30 to 3600; a value outside is held to the nearer end.",
       "default": 60
     },
     "autoWatch": {
       "type": "string",
       "title": "Auto-watch PRs",
-      "description": "Which PRs are watched without pasting them: any open PR linked in Claude's answer or read with `gh pr view|diff|checks|review|merge`, and the one `gh pr create` prints, only the latter, or none.",
+      "description": "Which PRs/MRs are watched without pasting them: any open PR/MR linked in Claude's answer or read with `gh pr` / `glab mr`, and the one `gh pr create` / `glab mr create` prints, only the latter, or none.",
       "options": [
         "answers and gh pr create",
         "gh pr create only",

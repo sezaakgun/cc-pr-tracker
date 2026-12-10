@@ -1,6 +1,6 @@
 # cc-pr-tracker
 
-Watch GitHub pull requests without leaving your Claude Code session.
+Watch GitHub pull requests and GitLab merge requests without leaving your Claude Code session.
 
 Paste a PR URL, or let Claude open one, and it gets one line above the prompt: merge state, review decision and required checks, refreshed every minute by default. When a check flips or the merge state moves you get a toast, a one-second flash and a sound, and Claude gets a note with the failing check's log link. You keep working; the PR tells you when it needs you.
 
@@ -17,7 +17,8 @@ The plugin is a [Claude Code mod](https://code.claude.com/docs/en/plugins/mods/o
 ## Requirements
 
 - Claude Code 2.1.289 or later for everything (`claude --version`; mods load by default from 2.1.287). Older builds still watch and alert, but keep the list in memory only, send Claude no note and cannot copy. Before 2.1.287, function hooks were in early access and load only with `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` set; 2.1.287 and later ignore that variable, so remove it if you set it.
-- [GitHub CLI](https://cli.github.com) (`gh`), logged in with access to the repos you watch. Check with `gh auth status`. In a claude.ai/code cloud session `gh` comes set up for the repos the session was given, and since that session refuses GraphQL, polls go over the REST API there (see [How it works](#how-it-works)).
+- [GitHub CLI](https://cli.github.com) (`gh`), logged in with access to the GitHub repos you watch (`gh auth status`). In a claude.ai/code cloud session `gh` comes set up for the repos the session was given, and since that session refuses GraphQL, polls go over the REST API there (see [How it works](#how-it-works)).
+- Optional: [GitLab CLI](https://gitlab.com/gitlab-org/cli) (`glab`), logged in with access to the GitLab projects you watch (`glab auth status`), for watching GitLab merge requests on `gitlab.com` or self-hosted GitLab instances.
 - Optional: macOS for sounds (`afplay` with the system sounds) and `open`. On Linux, `xdg-open` is tried when `open` is absent, and there is no sound.
 - Optional: [cmux](https://cmux.com) for pane flashes and workspace notifications. Outside cmux an alert is the toast, the strip, the sound and the note to Claude.
 
@@ -55,7 +56,7 @@ The repo's own `.claude/settings.json` still sets `CLAUDE_CODE_ENABLE_FUNCTION_H
 On Claude Code 2.1.289 or later the list comes back when you resume a session, Claude is told about changes, and the copy buttons work. Older builds watch and alert as before, in memory only.
 
 - **Watch a PR**: paste its URL as the whole prompt, several at once if you like. Or mention URLs in a normal prompt: the prompt runs as usual and the PRs are watched too.
-- **Watch a PR Claude creates or talks about**: nothing to do. Any open PR whose URL appears in Claude's answer is watched, and so is the URL `gh pr create` prints. So is an open PR Claude names in `gh pr view`, `diff`, `checks`, `review` or `merge`, by number, URL or branch: the plugin asks `gh pr view <pr> --json url` which PR that is. This covers commands run through the Bash tool, the PowerShell tool and scripts. Subagent answers and commands are not scanned.
+- **Watch a PR or MR Claude creates or talks about**: nothing to do. Any open PR or MR whose URL appears in Claude's answer is watched, and so is the URL `gh pr create` or `glab mr create` prints. So is an open PR Claude names in `gh pr view`, `diff`, `checks`, `review` or `merge`, or an open MR named in `glab mr view`, `diff`, `status`, `approve`, `merge`, `checkout`, `note`, `revoke` or `update`, by number, URL or branch. This covers commands run through the Bash tool, the PowerShell tool and scripts. Subagent answers and commands are not scanned.
 - **Use the line's buttons**: hover a line and five buttons appear at its end: `open`, `copy`, `mute` (or `unmute`), `details` and `×`. They need a terminal that reports the mouse.
 
   ![Hovering a PR's line shows its open, copy, mute, details and × buttons](docs/hover.png)
@@ -173,7 +174,7 @@ With **Show steps** on, a line reads `repo#7 · blocked · review required · st
 - Over REST (sessions that refuse GraphQL), a check counts as required when the base branch's protection or rulesets name it; a branch whose protection the token cannot read leaves every check optional. The review decision is read from each reviewer's latest review, so `approved` shows even on a repo with no review rules.
 - A PR created in the browser or from another terminal must be pasted. Claude only auto-watches PRs whose URL appears in its answer or in `gh pr create` output, or that it reads with `gh pr`. A `gh pr` call by number or branch in a command that also changes directory (`cd`, `pushd`, `Set-Location`) is watched only with `-R owner/repo`, since the plugin looks the PR up from the session's own directory.
 - Merged PRs are not polled on the timer; closed ones are, so a reopen shows. Their lines stay until you stop them or run `/pr-clear`, unless **Stop watching merged or closed PRs** is on.
-- Only `github.com` URLs are recognised; GitHub Enterprise hosts are not.
+- GitHub PR URLs (`github.com`) and GitLab MR URLs (`gitlab.com` and self-hosted GitLab instances, including nested subgroups) are recognised; GitHub Enterprise hosts are not. GitLab MRs are polled over GitLab's REST API via `glab api` (required vs optional checks follow each job's `allow_failure` flag; **Show steps** falls back to check counts for GitLab MRs).
 - GitHub's rate limit is not handled specially; a refused poll shows `refresh failed` and the next one retries.
 
 ## How it works
