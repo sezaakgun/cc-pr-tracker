@@ -138,9 +138,10 @@ test('statusText', () => {
 })
 
 test('readCfg', () => {
+  expect(DEFAULTS.linkLabel).toBe(false)
   expect(readCfg({})).toEqual(DEFAULTS)
   // a wrong type or an unknown field is ignored
-  expect(readCfg({ alertOn: 'failures only', pollSeconds: 120, sound: 'yes', theme: 'dark' })).toEqual({ ...DEFAULTS, alertOn: 'failures only', pollSeconds: 120 })
+  expect(readCfg({ alertOn: 'failures only', pollSeconds: 120, linkLabel: true, sound: 'yes', theme: 'dark' })).toEqual({ ...DEFAULTS, alertOn: 'failures only', pollSeconds: 120, linkLabel: true })
   // one changed field over the current values
   expect(readCfg({ muteAll: true }, { ...DEFAULTS, sound: false })).toEqual({ ...DEFAULTS, sound: false, muteAll: true })
 })

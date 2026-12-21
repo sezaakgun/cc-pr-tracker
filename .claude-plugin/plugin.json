@@ -117,6 +117,12 @@
       "description": "Show the one-second strip above the prompt on an alert. The toast, sound and cmux notification stay either way.",
       "default": true
     },
+    "linkLabel": {
+      "type": "boolean",
+      "title": "Link PR labels",
+      "description": "Make each line's PR/MR label a clickable link. Off by default so terminals that draw a link's URL after its label do not fill the line with long URLs; hover the line and press open or copy instead. Check links in the details panel stay clickable.",
+      "default": false
+    },
     "transcript": {
       "type": "string",
       "title": "Show PRs in the transcript",

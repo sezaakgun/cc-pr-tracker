@@ -496,7 +496,8 @@ test('the lines step aside while a survey is shown', async ($, on) => {
   await start($)
   await $.prompt.submit({ text: PR, wait: false })
   const ui = await $.ui.mount({ plugin: 'cc-pr-tracker', surface: 'terminal', component: 'AbovePrompt', props: { hasSurvey: true, isWorking: false, maxRows: 20, bodyColumns: 120 } as any, viewport: { columns: 120, rows: 40 } })
-  expect(await ui.find({ type: 'Link' })).toBeUndefined()
+  expect(await texts(ui)).toBe('')
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
 })
 
 test('a draft PR says draft', async ($, on) => {
@@ -692,7 +693,8 @@ for (const surface of ['terminal', 'desktop']) {
     expect(buttons.map((b: any) => b.key)).toEqual(['clear:pr-repo-7', 'clear:pr-repo-8'])
     expect(buttons.map((b: any) => b.props.label)).toEqual(['clear done (2)', 'clear done (2)'])
     await ui.press({ key: 'clear:pr-repo-8' })
-    expect((await ui.findAll({ type: 'Link' })).map((l: any) => l.text)).toEqual(['repo#9'])
+    expect((await ui.findAll({ type: 'Button' })).filter((b: any) => b.key.startsWith('stop:')).map((b: any) => b.key)).toEqual(['stop:pr-repo-9'])
+    expect(await texts(ui)).toContain('repo#9')
   })
 }
 
@@ -959,9 +961,9 @@ for (const surface of SURFACES) {
     await start($)
     await $.prompt.submit({ text: PR, wait: false })
     const ui = await band($, surface)
-    expect((await ui.find({ type: 'Link' }))?.text).toBe('repo#7')
+    expect(await ui.find({ type: 'Link' })).toBeUndefined()
     const shown = await texts(ui)
-    for (const part of ['blocked', 'review required', '✓1', '●1', '(+1 optional ✗)', 'Fix it']) expect(shown).toContain(part)
+    for (const part of ['repo#7', 'blocked', 'review required', '✓1', '●1', '(+1 optional ✗)', 'Fix it']) expect(shown).toContain(part)
     expect((await ui.findAll({ type: 'Button' })).map((b: any) => b.key)).toEqual(['open:pr-repo-7', 'copy:pr-repo-7', 'mute:pr-repo-7', 'details:pr-repo-7', 'stop:pr-repo-7'])
   })
 
@@ -1021,7 +1023,8 @@ for (const surface of SURFACES) {
     await $.prompt.submit({ text: PR, wait: false })
     const ui = await band($, surface)
     await ui.press({ key: 'stop:pr-repo-7' })
-    expect(await ui.find({ type: 'Link' })).toBeUndefined()
+    expect(await texts(ui)).toBe('')
+    expect(await ui.find({ type: 'Button' })).toBeUndefined()
     expect(await status($)).toContain('No PRs are watched')
   })
 
@@ -1189,9 +1192,10 @@ test('GitLab MR: paste watches via glab api, renders side-by-side with GitHub PR
   expect(await $.prompt.submit({ text: `${PR} ${GL_MR}`, wait: false })).toEqual({ drop: 'watching org/repo#7, watching team/sub/app!42' })
   expect(w.runs.some(a => a[0] === 'glab' && a[1] === 'api' && a[2] === '--hostname' && a[3] === 'gitlab.com' && a[4] === 'projects/team%2Fsub%2Fapp/merge_requests/42')).toBe(true)
   const ui = await band($, 'terminal')
-  const links = (await ui.findAll({ type: 'Link' })).map((l: any) => l.props.label)
-  expect(links).toEqual(['repo#7', 'app!42'])
+  expect(await ui.findAll({ type: 'Link' })).toEqual([])
   const shown = await texts(ui)
+  expect(shown).toContain('repo#7')
+  expect(shown).toContain('app!42')
   expect(shown).toContain('Fix it')
   expect(shown).toContain('GitLab feature')
 
@@ -1285,4 +1289,42 @@ test('GitLab MR: flash strip, /pr-clear, and Mute all description auto-adapt to 
   w.glabRespond = glApi({ state: 'merged', merged_at: '2026-10-05T12:00:00Z' })
   await clock.advance(60_000)
   expect(((await $.command.run({ command: 'pr-clear', args: '' })) as any).text).toBe('stopped watching 1 merged or closed MR')
+})
+
+test('Link PR labels on: open and merged rows render Link labels', { options: { linkLabel: true } }, async ($, on) => {
+  const { w } = world(on)
+  w.respond = argv => argv.includes('n=8') ? gql({ number: 8, state: 'MERGED', mergeStateStatus: 'UNKNOWN' }) : gql()
+  w.glabRespond = glApi()
+  await start($)
+  await $.prompt.submit({ text: `${PR} https://github.com/org/repo/pull/8 ${GL_MR}`, wait: false })
+  const ui = await band($, 'terminal')
+  const links = await ui.findAll({ type: 'Link' })
+  expect(links.map((l: any) => l.props.href)).toEqual([PR, 'https://github.com/org/repo/pull/8', GL_MR])
+  expect(links[0].text).toBe('repo#7')
+  expect(links[1].text).toContain('repo#8')
+  expect(links[2].text).toBe('app!42')
+})
+
+test('Link PR labels toggles at once through /config without affecting details pane links', async ($, on) => {
+  const { w } = world(on)
+  w.response = gql({}, [run('lint', 'FAILURE')])
+  w.glabRespond = glApi()
+  await start($)
+  await $.prompt.submit({ text: `${PR} ${GL_MR}`, wait: false })
+  const ui = await band($, 'terminal')
+  // off by default
+  expect(await ui.findAll({ type: 'Link' })).toEqual([])
+  expect(await texts(ui)).toContain('repo#7')
+  expect(await texts(ui)).toContain('app!42')
+  // details pane check links stay clickable while linkLabel is off
+  const pane = await $.ui.mount({ plugin: 'cc-pr-tracker', surface: 'terminal', component: 'Pane', requestId: 'pr-repo-7', props: { title: 'org/repo#7', isFocused: true, bodyColumns: 80 } as any, viewport: { columns: 80, rows: 30 } })
+  expect((await pane.findAll({ type: 'Link' })).map((l: any) => l.text)).toEqual(['lint'])
+  // turning on switches band labels to Link immediately
+  await $.config.set({ key: 'cc-pr-tracker.linkLabel', value: true })
+  expect((await ui.findAll({ type: 'Link' })).map((l: any) => l.text)).toEqual(['repo#7', 'app!42'])
+  // turning back off restores plain Text labels
+  await $.config.set({ key: 'cc-pr-tracker.linkLabel', value: false })
+  expect(await ui.findAll({ type: 'Link' })).toEqual([])
+  expect(await texts(ui)).toContain('repo#7')
+  expect(await texts(ui)).toContain('app!42')
 })

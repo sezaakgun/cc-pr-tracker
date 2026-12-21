@@ -146,8 +146,8 @@ export function prChanges(prevMerge: string | undefined, prevBuckets: Map<string
   return out
 }
 
-export type Cfg = { muteAll: boolean; alertOn: string; notifyClaude: boolean; sound: boolean; pollSeconds: number; autoWatch: string; remember: string; stopWhenDone: boolean; stopAfterMinutes: number; maxDone: number; showSteps: boolean; allChecks: boolean; alertOnReview: boolean; flash: boolean; transcript: string }
-export const DEFAULTS: Cfg = { muteAll: false, alertOn: 'every change', notifyClaude: true, sound: true, pollSeconds: 60, autoWatch: 'answers and gh pr create', remember: 'this session', stopWhenDone: false, stopAfterMinutes: 0, maxDone: 0, showSteps: false, allChecks: false, alertOnReview: false, flash: true, transcript: 'when no band is drawn' }
+export type Cfg = { muteAll: boolean; alertOn: string; notifyClaude: boolean; sound: boolean; pollSeconds: number; autoWatch: string; remember: string; stopWhenDone: boolean; stopAfterMinutes: number; maxDone: number; showSteps: boolean; allChecks: boolean; alertOnReview: boolean; flash: boolean; linkLabel: boolean; transcript: string }
+export const DEFAULTS: Cfg = { muteAll: false, alertOn: 'every change', notifyClaude: true, sound: true, pollSeconds: 60, autoWatch: 'answers and gh pr create', remember: 'this session', stopWhenDone: false, stopAfterMinutes: 0, maxDone: 0, showSteps: false, allChecks: false, alertOnReview: false, flash: true, linkLabel: false, transcript: 'when no band is drawn' }
 // /config values by field laid over `base`; an unknown field, or a value of the wrong type, is ignored
 export function readCfg(fields: Readonly<Record<string, unknown>>, base: Cfg = DEFAULTS): Cfg {
   const out: Record<string, unknown> = { ...base }
@@ -1091,9 +1091,11 @@ export const register: Register = (on, options) => {
           // under "Show steps": step k/n, the percent, and the step it is on in place of the counts
           const prog = pr.progress?.n ? pr.progress : undefined
           const cur = prog?.current
-          // the label is a Link (cmd+click opens the PR); the rest is one Text, truncated, title
-          // last so it is what the width cuts; hovering the row reveals its buttons (no hotkeys:
-          // a band hotkey would press on a digit typed as the first character of a prompt).
+          // the label is plain Text by default and a Link when "Link PR labels" is on (terminals
+          // that draw a Link's URL after its label otherwise fill the line on long GitLab URLs);
+          // the rest is one Text, truncated, title last so it is what the width cuts; hovering the
+          // row reveals its buttons (no hotkeys: a band hotkey would press on a digit typed as the
+          // first character of a prompt).
           // A merged or closed PR is done: the whole line struck through, label, state and title
           const done = isDone(pr)
           // merged, but the jobs and deploys its merge set off are still running or one failed
@@ -1101,7 +1103,9 @@ export const register: Register = (on, options) => {
           return (
             <Box key={`row:${pr.pane}`} flexDirection="row">
               <Box flexShrink={0}>
-                {done ? <Link href={pr.url}><Text dimColor strikethrough>{pr.label}</Text></Link> : <Link href={pr.url} label={pr.label} />}
+                {done
+                  ? cfg.linkLabel ? <Link href={pr.url}><Text dimColor strikethrough>{pr.label}</Text></Link> : <Text dimColor strikethrough>{pr.label}</Text>
+                  : cfg.linkLabel ? <Link href={pr.url} label={pr.label} /> : <Text>{pr.label}</Text>}
               </Box>
               {done ? (
                 <Text wrap="truncate-end" strikethrough>
