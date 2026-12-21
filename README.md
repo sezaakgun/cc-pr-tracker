@@ -61,7 +61,7 @@ On Claude Code 2.1.289 or later the list comes back when you resume a session, C
 
   ![Hovering a PR's line shows its open, copy, mute, details and × buttons](docs/hover.png)
 
-- **Open a PR**: Cmd+click its `repo#number` (needs a terminal that renders hyperlinks), or hover the line and press `open`.
+- **Open a PR**: hover the line and press `open`, or turn on **Link PR labels** in `/config` to Cmd+click its `repo#number` (needs a terminal that renders hyperlinks).
 - **Copy a PR's URL**: hover the line and press `copy`, or press `copy URL` in the details panel. Over SSH the terminal's clipboard is reached through OSC 52.
 - **Ask Claude about a PR**: Claude has a `pr_status` tool for the PRs you watch. It polls them when called and answers with the state, merge state, review decision, every required check with its log link and any failing optional check (every optional one with **Count all checks** on), so "why is my PR red?" needs no `gh` call. Claude passes a URL or `owner/repo#number` for one PR, or nothing for all of them; a PR that is not watched gets the list of those that are.
 
@@ -140,6 +140,7 @@ Open `/config`; the rows are under cc-pr-tracker. Each also takes `/config cc-pr
 | Count all checks | `allChecks` | off | The line counts and alerts on every check, not only the required ones; the details panel and `pr_status` list every optional check. |
 | Alert on review changes | `alertOnReview` | off | The review decision moving (for example to `approved` or `changes requested`) alerts too, whatever **Alert on** is set to. |
 | Flash strip | `flash` | on | The one-second `● PR checks changed` strip above the prompt. The toast, sound, cmux pane flash and notification stay. |
+| Link PR labels | `linkLabel` | off | Make each line's PR/MR label a clickable link. Off by default because terminals that draw a link's URL after its label let long URLs (such as GitLab merge requests) fill the line; hover the line and press `open` or `copy` instead. Check links in the details panel stay clickable. |
 | Show PRs in the transcript | `transcript` | when no band is drawn | `when no band is drawn` (claude.ai/code on the web, the mobile app), `always`, or `never`: each PR's first status and every alert as a transcript line, and a summary in the status line. `/prs` works either way. |
 
 ## Steps
@@ -159,8 +160,8 @@ With **Show steps** on, a line reads `repo#7 · blocked · review required · st
 - **Nothing shows on claude.ai/code or the mobile app.** Run `/prs`. If it answers but no transcript lines appear after a change, check **Show PRs in the transcript** in `/config` is not `never`.
 - **`Required checks: none reported` in details.** The repo has no branch protection with required checks. The line still shows the merge state and review.
 - **No sound.** Only macOS with `/System/Library/Sounds` present plays sounds.
-- **Hover buttons never appear.** Your terminal does not report the mouse. Cmd+click and pasting the URL again still work.
-- **Cmd+click does nothing.** Your terminal does not render hyperlinks. Hover the line and press `open`.
+- **Hover buttons never appear.** Your terminal does not report the mouse. Turn on **Link PR labels** in `/config` for Cmd+click, and pasting the URL again still works.
+- **Cmd+click does nothing.** Make sure **Link PR labels** is on in `/config`, and note that some terminals do not render hyperlinks. Hover the line and press `open`.
 - **Claude does not know about a change.** The note needs Claude Code 2.1.289 or later and **Tell Claude about changes** on in `/config`; a muted PR, **Mute all**, or **Alert on** set narrower than the change sends none. Claude reads the note on its next turn, so ask after the toast.
 - **Watched PRs disappeared.** They are kept with the session that watched them: resume it, or set **Remember watched PRs** to `this project`. A `/clear` drops the PRs Claude brought in. Paste the URLs again.
 
